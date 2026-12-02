@@ -292,15 +292,20 @@ bool AP_ExternalAHRS_Xsens::parse_mtdata2(const uint8_t *payload, uint16_t len, 
                 s.have |= HAVE_BARO;
             }
             break;
+        // position needs FP16.32 or Float64: FP12.20 wraps at 2048 m, Float32 resolves ~0.5 m
         case XDI::LAT_LON:
-            if (read_values(p, xdi, size, v, 2)) {
+            if ((xdi & XDI_PRECISION_MASK) < 2) {
+                s.low_precision_pos = true;
+            } else if (read_values(p, xdi, size, v, 2)) {
                 s.lat = v[0];
                 s.lon = v[1];
                 s.have |= HAVE_LATLON;
             }
             break;
         case XDI::ALTITUDE_ELLIPSOID:
-            if (read_values(p, xdi, size, v, 1)) {
+            if ((xdi & XDI_PRECISION_MASK) < 2) {
+                s.low_precision_pos = true;
+            } else if (read_values(p, xdi, size, v, 1)) {
                 s.alt_ellipsoid = v[0];
                 s.have |= HAVE_ALT;
             }
@@ -382,6 +387,9 @@ void AP_ExternalAHRS_Xsens::handle_sample(const Sample &s)
     if (s.have & HAVE_STATUS) {
         status_word = s.status_word;
         have_status_word = true;
+    }
+    if (s.low_precision_pos) {
+        low_precision_pos = true;
     }
 
     // position is only used once the geoid separation is known from a GNSS fix
@@ -507,6 +515,9 @@ void AP_ExternalAHRS_Xsens::post_gps(const Sample &s, const Location &loc)
 // convert the u-blox style fix type and flags in the GNSS PVT data
 AP_GPS_FixType AP_ExternalAHRS_Xsens::fix_type() const
 {
+    if ((pvt.flags & 0x01) == 0) {
+        return AP_GPS_FixType::NONE;  // gnssFixOK: fix not within the DOP and accuracy masks
+    }
     switch (pvt.fix_type) {
     case 2:
         return AP_GPS_FixType::FIX_2D;
@@ -528,8 +539,9 @@ AP_GPS_FixType AP_ExternalAHRS_Xsens::fix_type() const
 
 bool AP_ExternalAHRS_Xsens::gnss_valid(uint32_t now_ms) const
 {
+    // the timestamp is written by the Xsens thread, so it can be newer than now_ms
     const uint32_t pvt_ms = last_pvt_ms;
-    return have_pvt && now_ms - pvt_ms < GNSS_TIMEOUT_MS;
+    return have_pvt && int32_t(now_ms - pvt_ms) < int32_t(GNSS_TIMEOUT_MS);
 }
 
 // true when the MTi reports a valid orientation filter
@@ -584,6 +596,10 @@ bool AP_ExternalAHRS_Xsens::pre_arm_check(char *failure_msg, uint8_t failure_msg
         return false;
     }
     // check the MTData2 output configuration made with MT Manager
+    if (low_precision_pos) {
+        hal.util->snprintf(failure_msg, failure_msg_len, "Xsens: LatLon/Alt need FP16.32/Float64");
+        return false;
+    }
     for (const auto &item : required_items) {
         const uint32_t timeout_ms = item.gnss ? UINT32_MAX : ITEM_TIMEOUT_MS;
         if (!item_recent(item.have, now_ms, timeout_ms) &&

@@ -62,6 +62,7 @@ private:
         struct tm utc;
         uint32_t utc_ns;
         uint16_t have;      // bitmask of HAVE_*
+        bool low_precision_pos; // LatLon or AltitudeEllipsoid in FP12.20 or Float32
     };
 
     // the parts of the GNSS PVT data (XDI 0x7010) that are used
@@ -111,6 +112,7 @@ private:
     bool have_geoid_separation;
     uint32_t status_word;
     bool have_status_word;
+    bool low_precision_pos;     // until reboot, see Sample::low_precision_pos
 };
 
 #endif  // AP_EXTERNAL_AHRS_XSENS_ENABLED
